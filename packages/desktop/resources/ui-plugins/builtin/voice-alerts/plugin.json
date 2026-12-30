@@ -1,0 +1,10 @@
+{
+	"name": "voice-alerts",
+	"version": "0.2.0",
+	"displayName": "语音提醒",
+	"description": "权限审批、提问、任务失败和定时任务完成时播放语音，执行会话没打开也会提醒。普通会话的完成音仍等待已打开的会话安静数秒。不依赖系统通知。",
+	"perchoUi": 1,
+	"main": "src/index.ts",
+	"headless": true,
+	"defaultEnabled": true
+}

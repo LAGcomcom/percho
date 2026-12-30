@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. 0.6.6-beta.1 or 0.6.6"
+        required: true
+        type: string
+      publish:
+        description: "Publish after all platforms pass (otherwise build only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Never run two publishers for the same ref concurrently. Do not interrupt an upload.
+concurrency:
+  group: percho-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      channel: ${{ steps.plan.outputs.channel }}
+      sourceCommit: ${{ steps.plan.outputs.sourceCommit }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - id: plan
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          PERCHO_BUILD_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          PERCHO_BUILD_SOURCE_COMMIT: ${{ github.sha }}
+        run: node scripts/release-info.mjs
+
+  runtime:
+    needs: prepare
+    uses: ./.github/workflows/remote-runtime.yml
+    with:
+      release_tag: ${{ needs.prepare.outputs.tag }}
+
+  check:
+    uses: ./.github/workflows/source-validation.yml
+    with:
+      lan_browser: true
+
+  build:
+    needs: [prepare, runtime, check]
+    uses: ./.github/workflows/desktop-package.yml
+    with:
+      release_tag: ${{ needs.prepare.outputs.tag }}
+
+  preview:
+    needs: [prepare, build]
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-bundle.yml
+    with:
+      release_tag: ${{ needs.prepare.outputs.tag }}
+      source_commit: ${{ needs.prepare.outputs.sourceCommit }}
+
+  publish:
+    needs: [prepare, build]
+    if: github.event_name == 'push' || inputs.publish
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-bundle.yml
+    with:
+      release_tag: ${{ needs.prepare.outputs.tag }}
+      source_commit: ${{ needs.prepare.outputs.sourceCommit }}
+      publish: true
+
+  download-mirror:
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.channel == 'stable' && (github.event_name == 'push' || inputs.publish)
+    uses: ./.github/workflows/download-mirror.yml
+    with:
+      optional_failure: true
+    secrets:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+  website:
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.channel == 'stable' && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Cloudflare Pages deploy hook
+        env:
+          HOOK: ${{ secrets.CF_PAGES_DEPLOY_HOOK }}
+        run: |
+          if [ -n "$HOOK" ]; then
+            curl -fsS -X POST "$HOOK"
+          else
+            echo "CF_PAGES_DEPLOY_HOOK not set, skipping"
+          fi
